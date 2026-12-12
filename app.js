@@ -33,6 +33,7 @@ app.use('/admin', require('./controllers/Requests'));
 app.use('/admin', require('./controllers/Customers'));
 app.use('/admin', require('./controllers/Invoices'));
 app.use('/admin', require('./controllers/Dashboard'));
+app.use('/admin', require('./controllers/HomePage'));
 app.use('/admin', require('./controllers/Files'));
 
 app.use((req, res) => res.status(404).json({ message: 'Not found.' }));

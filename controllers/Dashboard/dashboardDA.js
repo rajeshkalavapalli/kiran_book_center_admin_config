@@ -7,6 +7,11 @@ exports.getDashboard = async () => {
     return { kpis, lowStock, attention, recentOrders, daily, pipeline, month, topProducts };
 };
 
+exports.getActivity = async () => {
+    const [[stamps], [latest]] = await multiQuery(sql.GET_ACTIVITY());
+    return { stamps, latest: latest || null };
+};
+
 exports.getReport = async (from, to) => {
     const [[totals], daily, [items], categories, topProducts, payments, gst, [invoices]] = await multiQuery(sql.GET_REPORT(), { From: from, To: to });
     return { totals, daily, items, categories, topProducts, payments, gst, invoices };

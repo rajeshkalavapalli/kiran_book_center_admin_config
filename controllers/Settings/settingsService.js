@@ -3,6 +3,7 @@
 // Each exported function: try → do the work → return the result; catch → log unexpected errors → throw to the handler.
 const { fail, money } = require('../../utils/access');
 const { loadSettings, audit } = require('../../utils/shop');
+const { bumpContent } = require('../../utils/contentVersion');
 const settingsDA = require('./settingsDA');
 
 // Keys the owner may change from the admin panel (anything else in the body is ignored).
@@ -59,6 +60,7 @@ exports.saveSettings = async (adminId, settingsData) => {
             for (const [k, v] of Object.entries(values)) await settingsDA.upsertSetting(tx, k, v);
         });
         await audit({ actorId: adminId, action: 'SETTINGS_UPDATED', details: Object.keys(values) });
+        await bumpContent('settings');
         const result = (await loadAll()).settings;
         return result;
     } catch (err) {
@@ -93,6 +95,7 @@ exports.saveShipping = async (adminId, zones = [], pincodes = []) => {
             for (const p of pins) await settingsDA.insertZonePincode(tx, local.ZoneId, p);
         });
         await audit({ actorId: adminId, action: 'SHIPPING_UPDATED', details: { pincodes: pins.length } });
+        await bumpContent('settings');
         const all = await loadAll();
         return { zones: all.zones, pincodes: all.pincodes };
     } catch (err) {

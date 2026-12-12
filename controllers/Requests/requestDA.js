@@ -37,7 +37,7 @@ exports.updateRequestItemQuote = async (tx, requestId, line) => {
 };
 
 exports.updateRequestQuote = async (tx, requestId, q) => {
-    return await run(tx)(sql.UPDATE_REQUEST_QUOTE(), { Id: requestId, ItemsTotal: q.itemsTotal, Shipping: q.shipping, Total: q.total, ValidUntil: q.validUntil, Note: q.note });
+    return await run(tx)(sql.UPDATE_REQUEST_QUOTE(), { Id: requestId, ItemsTotal: q.itemsTotal, GstTotal: q.gstTotal, Shipping: q.shipping, Total: q.total, ValidUntil: q.validUntil, Note: q.note });
 };
 
 exports.updateRequestStatus = async (tx, requestId, status) => {

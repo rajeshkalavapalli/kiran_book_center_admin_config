@@ -6,6 +6,7 @@ const crypto = require('crypto');
 
 const { fail, needGuid, isGuid, text, money } = require('../../utils/access');
 const { audit, moveStock } = require('../../utils/shop');
+const { bumpContent } = require('../../utils/contentVersion');
 const fileStore = require('../../utils/fileStore');
 const catalogueDA = require('./catalogueDA');
 
@@ -63,6 +64,7 @@ const saveCategory = async (adminId, body, categoryId) => {
         savedId = await catalogueDA.insertCategory(category);
     }
     await audit({ actorId: adminId, action: id ? 'CATEGORY_UPDATED' : 'CATEGORY_CREATED', entityType: 'Category', entityId: savedId, details: { name } });
+    await bumpContent('catalogue');
     return catalogueDA.getCategoryById(savedId);
 };
 
@@ -184,6 +186,7 @@ const saveProduct = async (adminId, body, productId) => {
         throw err;
     }
     await audit({ actorId: adminId, action: id ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED', entityType: 'Product', entityId: savedId, details: { title: values.Title } });
+    await bumpContent('catalogue');
     return exports.getProductById(savedId);
 };
 
@@ -237,9 +240,79 @@ exports.moveCategory = async (categoryId, dir) => {
             [order[i], order[j]] = [order[j], order[i]];
             for (let n = 0; n < order.length; n += 1) await catalogueDA.updateCategorySortOrder(tx, order[n], (n + 1) * 10);
         });
+        await bumpContent('catalogue');
         return { ok: true };
     } catch (err) {
         if (!err.status) console.log('error in catalogueService.moveCategory', err);
+        throw err;
+    }
+};
+
+// Deletes one product inside a transaction. Never ordered or requested: the row, photos and stock history go.
+// Otherwise it disappears from the shop and the admin, but its row stays so old orders, invoices and reports are complete.
+// Returns the photo files to remove once the transaction is saved.
+const removeProduct = async (tx, id) => {
+    const u = await catalogueDA.getProductUsage(tx, id);
+    if (!u) throw fail(404, 'That product was not found.');
+    if (u.Orders || u.Requests) {
+        if (!u.CanKeep) throw fail(409, `"${u.Title}" was already ordered. To delete it and keep the old orders, run database script 11_delete_products.sql once, then try again.`);
+        await catalogueDA.archiveProduct(tx, id);
+        return { title: u.Title, kept: true, photos: [] };
+    }
+    const photos = (await catalogueDA.getPhotosForDelete(tx, id)).map((i) => i.StorageKey);
+    await catalogueDA.deleteProduct(tx, id);
+    return { title: u.Title, kept: false, photos };
+};
+
+const removePhotoFiles = (keys) => Promise.all(keys.filter((k) => PRODUCT_PHOTO_KEY.test(k)).map((k) => fileStore.remove(k).catch(() => null)));
+
+// Deletes a category for good. For its products (hidden ones included) the owner chooses: delete them too
+// (options.deleteProducts), or move them to another category (options.moveTo), hidden on the website or not (options.hideProducts).
+// Its sub-categories go with it. A home page shelf that used one of them keeps its settings but stays off the website
+// until the owner picks another category (FK_HomeShelves_Category sets it to NULL). All or nothing.
+exports.deleteCategory = async (adminId, categoryId, options = {}) => {
+    try {
+        const id = needGuid(categoryId, 'category');
+        const moveTo = options.moveTo ? needGuid(options.moveTo, 'category to move the products to') : null;
+        const hide = String(options.hideProducts) === 'true';
+        const deleteProducts = String(options.deleteProducts) === 'true';
+        let details = {};
+        let photos = [];
+        await catalogueDA.withTransaction(async (tx) => {
+            const u = await catalogueDA.getCategoryUsage(tx, id);
+            if (!u) throw fail(404, 'That category was not found.');
+            details = { name: u.Name };
+            // The category and its sub-categories, sub-categories first (the order they must be deleted in).
+            const all = [];
+            for (const sub of await catalogueDA.getSiblingCategories(tx, id)) all.push(await catalogueDA.getCategoryUsage(tx, sub.CategoryId));
+            if (all.length) details.subCategories = all.map((c) => c.Name);
+            all.push(u);
+            const products = all.reduce((n, c) => n + c.Products, 0);
+
+            if (products && deleteProducts) {
+                const removed = [];
+                for (const c of all) {
+                    for (const productId of await catalogueDA.getCategoryProductIds(tx, c.CategoryId)) removed.push(await removeProduct(tx, productId));
+                }
+                photos = removed.flatMap((r) => r.photos);
+                details.productsDeleted = removed.map((r) => r.title);
+            } else if (products) {
+                const them = products === 1 ? 'it' : 'them';
+                if (!moveTo) throw fail(409, `"${u.Name}" still has ${products} product${products === 1 ? '' : 's'}. Choose whether to delete ${them} too or move ${them} to another category.`);
+                if (all.some((c) => c.CategoryId.toLowerCase() === moveTo.toLowerCase())) throw fail(400, 'Choose a category that is not being deleted to move the products to.');
+                const target = await catalogueDA.getCategoryUsage(tx, moveTo);
+                if (!target) throw fail(400, 'The category to move the products to was not found.');
+                for (const c of all) await catalogueDA.moveCategoryProducts(tx, c.CategoryId, moveTo, hide);
+                Object.assign(details, { productsMoved: products, movedTo: target.Name, productsHidden: hide });
+            }
+            for (const c of all) await catalogueDA.deleteCategory(tx, c.CategoryId);
+        });
+        await removePhotoFiles(photos);
+        await audit({ actorId: adminId, action: 'CATEGORY_DELETED', entityType: 'Category', entityId: id, details });
+        await bumpContent('catalogue');
+        return { ok: true };
+    } catch (err) {
+        if (!err.status) console.log('error in catalogueService.deleteCategory', err);
         throw err;
     }
 };
@@ -306,10 +379,28 @@ exports.setProductActive = async (adminId, productId, active) => {
         const id = needGuid(productId, 'product');
         await catalogueDA.updateProductActive(id, Boolean(active));
         await audit({ actorId: adminId, action: active ? 'PRODUCT_SHOWN' : 'PRODUCT_HIDDEN', entityType: 'Product', entityId: id });
+        await bumpContent('catalogue');
         const result = await exports.getProductById(id);
         return result;
     } catch (err) {
         if (!err.status) console.log('error in catalogueService.setProductActive', err);
+        throw err;
+    }
+};
+
+exports.deleteProduct = async (adminId, productId) => {
+    try {
+        const id = needGuid(productId, 'product');
+        let gone = null;
+        await catalogueDA.withTransaction(async (tx) => {
+            gone = await removeProduct(tx, id);
+        });
+        await removePhotoFiles(gone.photos);
+        await audit({ actorId: adminId, action: 'PRODUCT_DELETED', entityType: 'Product', entityId: id, details: { title: gone.title, keptForOldOrders: gone.kept } });
+        await bumpContent('catalogue');
+        return { ok: true };
+    } catch (err) {
+        if (!err.status) console.log('error in catalogueService.deleteProduct', err);
         throw err;
     }
 };
@@ -327,6 +418,7 @@ exports.adjustStock = async (adminId, productId, change, reason, note) => {
         if (reason === 'DAMAGE' && n > 0) throw fail(400, 'Damage removes stock. Enter a negative number.');
         await catalogueDA.withTransaction((tx) => moveStock(tx, { productId: id, change: n, reason, note: text(note, 300), adminId }));
         await audit({ actorId: adminId, action: 'STOCK_ADJUSTED', entityType: 'Product', entityId: id, details: { change: n, reason } });
+        await bumpContent('catalogue');
         const result = await exports.getProductById(id);
         return result;
     } catch (err) {

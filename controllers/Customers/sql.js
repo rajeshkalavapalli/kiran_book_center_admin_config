@@ -17,13 +17,23 @@ module.exports = {
                 (SELECT COUNT(*) FROM dbo.ProductRequests r WHERE r.CustomerId = c.CustomerId) AS RequestCount
             FROM dbo.Customers c
             OUTER APPLY (
+                -- shop orders and paid quotes both count as orders
                 SELECT
                     COUNT(*) AS OrderCount,
-                    SUM(o.GrandTotal) AS TotalSpent,
-                    MAX(o.PlacedOn) AS LastOrderOn
-                FROM dbo.Orders o
-                WHERE o.CustomerId = c.CustomerId
-                  AND o.Status <> 'CANCELLED'
+                    SUM(x.Total) AS TotalSpent,
+                    MAX(x.OnDate) AS LastOrderOn
+                FROM (
+                    SELECT o.GrandTotal AS Total, o.PlacedOn AS OnDate
+                    FROM dbo.Orders o
+                    WHERE o.CustomerId = c.CustomerId
+                      AND o.Status <> 'CANCELLED'
+                    UNION ALL
+                    SELECT r.QuoteTotal, r.PaidOn
+                    FROM dbo.ProductRequests r
+                    WHERE r.CustomerId = c.CustomerId
+                      AND r.PaidOn IS NOT NULL
+                      AND r.Status <> 'CANCELLED'
+                ) x
             ) s
             WHERE (@Q IS NULL OR c.Name LIKE @Q OR c.Mobile LIKE @Q OR c.Email LIKE @Q)
             ORDER BY ISNULL(s.LastOrderOn, c.CreatedOn) DESC

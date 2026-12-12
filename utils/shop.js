@@ -87,7 +87,8 @@ const issueInvoice = async (tx, { kind, id }) => {
     } else {
         [head] = await tx.run(
             `SELECT r.RequestNo AS SourceNo, r.FulfilmentType, r.ShipName, r.ShipMobile, r.ShipLine1, r.ShipLine2, r.ShipCity, r.ShipState, r.ShipPincode,
-                    ISNULL(r.QuoteShipping, 0) AS ShippingCharge, c.Name AS CustomerName, c.Mobile AS CustomerMobile, r.InstitutionName, r.InstitutionGstin
+                    ISNULL(r.QuoteShipping, 0) AS ShippingCharge, c.Name AS CustomerName, c.Mobile AS CustomerMobile, r.InstitutionName, r.InstitutionGstin,
+                    r.QuotePricesExclGst AS PricesExclGst
              FROM dbo.ProductRequests r JOIN dbo.Customers c ON c.CustomerId = r.CustomerId WHERE r.RequestId = @Id`,
             { Id: id }
         );
@@ -113,7 +114,16 @@ const issueInvoice = async (tx, { kind, id }) => {
     const [seq] = await tx.run('UPDATE dbo.InvoiceSequences SET LastNo = LastNo + 1 OUTPUT inserted.LastNo WHERE FinancialYear = @FY', { FY: fy });
     const invoiceNo = `${s['gst.invoicePrefix'] || 'KBC'}/${fy}/${String(seq.LastNo).padStart(4, '0')}`;
 
+    // Shop orders and older quotes carry prices that include GST. Quotes sent from script 10 on are priced
+    // before GST, so the GST is worked out on top of them (the same way the quote total was).
     const computed = lines.map((l, i) => {
+        if (head.PricesExclGst) {
+            const taxable = money(Number(l.UnitPrice) * l.Qty);
+            const tax = money((taxable * Number(l.GstPercent)) / 100);
+            const half = money(tax / 2);
+            const split = inter ? { Cgst: 0, Sgst: 0, Igst: tax } : { Cgst: half, Sgst: money(tax - half), Igst: 0 };
+            return { LineNumber: i + 1, ...l, UnitPrice: money(Number(l.UnitPrice) * (1 + Number(l.GstPercent) / 100)), TaxableValue: taxable, ...split, LineTotal: money(taxable + tax) };
+        }
         const total = money(Number(l.UnitPrice) * l.Qty);
         return { LineNumber: i + 1, ...l, ...gstSplit(total, l.GstPercent, inter), LineTotal: total };
     });

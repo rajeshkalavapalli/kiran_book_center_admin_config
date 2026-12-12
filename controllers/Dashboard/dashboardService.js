@@ -49,16 +49,47 @@ exports.getDashboard = async () => {
             todayOrders: kpis.TodayOrders,
             toConfirm: kpis.ToConfirm,
             paymentsPending: kpis.PaymentsPending,
+            paymentClaims: kpis.PaymentClaims,
             newRequests: kpis.NewRequests,
             salesThisMonth: money(kpis.SalesThisMonth),
             salesLastMonthToDate: money(kpis.SalesLastMonthToDate),
             lowStock,
             attention: attention.map((a) => ({ ...a, on: a.onDate })),
-            recentOrders,
+            recentSales: recentOrders.map((r) => ({ ...r, Total: money(r.Total) })),
         };
         return result;
     } catch (err) {
         if (!err.status) console.log('error in dashboardService.getDashboard', err);
+        throw err;
+    }
+};
+
+// What a customer's latest change means, for the admin's pop-up ("rajesh accepted the quote").
+const customerAction = (a) => {
+    const note = String(a.note || '');
+    if (a.kind === 'order') return a.status === 'PLACED' ? 'placed a new order' : a.status === 'CANCELLED' ? 'cancelled the order' : 'updated the order';
+    if (a.status === 'SUBMITTED') return 'sent a new request';
+    if (a.status === 'CANCELLED') return 'cancelled the request';
+    if (/^You accepted/.test(note)) return 'accepted the quote';
+    if (/you've paid/i.test(note)) return "says they've paid";
+    if (/^You chose|^You'll pay/.test(note)) return 'chose how to pay';
+    return 'updated the request';
+};
+
+// The "anything new?" check for the admin screens: a stamp that changes whenever an order or request changes,
+// and the latest thing a customer did (so the admin can be told about it).
+exports.getActivity = async () => {
+    try {
+        const { stamps, latest } = await dashboardDA.getActivity();
+        const result = {
+            stamp: `o${stamps.OrdersAt}-r${stamps.RequestsAt}`,
+            latest: latest
+                ? { key: `${latest.kind}-${latest.historyId}`, kind: latest.kind, id: latest.id, no: latest.no, customerName: latest.customerName, action: customerAction(latest), on: latest.changedOn }
+                : null,
+        };
+        return result;
+    } catch (err) {
+        if (!err.status) console.log('error in dashboardService.getActivity', err);
         throw err;
     }
 };

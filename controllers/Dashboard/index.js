@@ -7,5 +7,6 @@ const router = express.Router();
 
 router.get('/dashboard', dashboardHandler.getDashboard);
 router.get('/reports', dashboardHandler.getReport);
+router.get('/activity', dashboardHandler.getActivity);
 
 module.exports = router;

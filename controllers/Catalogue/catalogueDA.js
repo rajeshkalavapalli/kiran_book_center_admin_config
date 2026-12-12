@@ -13,6 +13,19 @@ exports.getCategories = async () => {
     return await customQuery(sql.GET_CATEGORIES());
 };
 
+exports.getCategoryUsage = async (tx, categoryId) => {
+    const [row] = await run(tx)(sql.GET_CATEGORY_USAGE(), { Id: categoryId });
+    return row || null;
+};
+
+exports.moveCategoryProducts = async (tx, categoryId, toCategoryId, hide) => {
+    return await run(tx)(sql.MOVE_CATEGORY_PRODUCTS(), { Id: categoryId, ToId: toCategoryId, Hide: hide ? 1 : 0 });
+};
+
+exports.deleteCategory = async (tx, categoryId) => {
+    return await run(tx)(sql.DELETE_CATEGORY(), { Id: categoryId });
+};
+
 exports.getCategoryById = async (categoryId) => {
     const [row] = await customQuery(sql.GET_CATEGORY_BY_ID(), { Id: categoryId });
     return row || null;
@@ -103,4 +116,26 @@ exports.linkRequestItemToProduct = async (tx, productId, requestId, lineNumber) 
 
 exports.getStockLedger = async (productId) => {
     return await customQuery(sql.GET_STOCK_LEDGER(), { Id: productId });
+};
+
+exports.getProductUsage = async (tx, productId) => {
+    const [row] = await run(tx)(sql.GET_PRODUCT_USAGE(), { Id: productId });
+    return row || null;
+};
+
+exports.deleteProduct = async (tx, productId) => {
+    return await run(tx)(sql.DELETE_PRODUCT(), { Id: productId });
+};
+
+exports.getPhotosForDelete = async (tx, productId) => {
+    return await run(tx)(sql.GET_PRODUCT_IMAGES(), { Id: productId });
+};
+
+exports.archiveProduct = async (tx, productId) => {
+    return await run(tx)(sql.ARCHIVE_PRODUCT(), { Id: productId });
+};
+
+exports.getCategoryProductIds = async (tx, categoryId) => {
+    const rows = await run(tx)(sql.GET_CATEGORY_PRODUCT_IDS(), { Id: categoryId });
+    return rows.map((r) => r.ProductId);
 };

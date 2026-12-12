@@ -49,9 +49,40 @@ module.exports = {
                 Slug,
                 Description,
                 SortOrder,
-                IsActive
+                IsActive,
+                (SELECT TOP 1 h.Title FROM dbo.HomeShelves h WHERE h.CategoryId = dbo.Categories.CategoryId ORDER BY h.SortOrder) AS ShelfTitle
             FROM dbo.Categories
             ORDER BY SortOrder, Name
+        `;
+    },
+
+    // What still uses a category, checked before it can be deleted (locks the row for the transaction).
+    GET_CATEGORY_USAGE: () => {
+        return `
+            SELECT
+                c.CategoryId,
+                c.Name,
+                (SELECT COUNT(*) FROM dbo.Products p WHERE p.CategoryId = c.CategoryId) AS Products
+            FROM dbo.Categories c WITH (UPDLOCK, ROWLOCK)
+            WHERE c.CategoryId = @Id
+        `;
+    },
+
+    // Moves every product of a category to another one; @Hide = 1 also takes them off the website.
+    MOVE_CATEGORY_PRODUCTS: () => {
+        return `
+            UPDATE dbo.Products
+            SET CategoryId = @ToId,
+                IsActive = CASE WHEN @Hide = 1 THEN 0 ELSE IsActive END,
+                UpdatedOn = SYSUTCDATETIME()
+            WHERE CategoryId = @Id
+        `;
+    },
+
+    DELETE_CATEGORY: () => {
+        return `
+            DELETE FROM dbo.Categories
+            WHERE CategoryId = @Id
         `;
     },
 
@@ -145,6 +176,7 @@ module.exports = {
                 CategoryId,
                 COUNT(*) AS Products
             FROM dbo.Products
+            WHERE CategoryId IS NOT NULL
             GROUP BY CategoryId
         `;
     },
@@ -174,6 +206,62 @@ module.exports = {
             SELECT ${PRODUCT_COLUMNS}
             FROM dbo.Products p
             WHERE p.ProductId = @Id
+              AND p.CategoryId IS NOT NULL
+        `;
+    },
+
+    // Orders and customer requests that point to a product: with none it is really deleted, otherwise its row stays for them.
+    // CanKeep = database script 11 has been run. Locks the row; a product already deleted (no category) is not found.
+    GET_PRODUCT_USAGE: () => {
+        return `
+            SELECT
+                p.Title,
+                (SELECT COUNT(DISTINCT oi.OrderId) FROM dbo.OrderItems oi WHERE oi.ProductId = p.ProductId) AS Orders,
+                (SELECT COUNT(DISTINCT ri.RequestId) FROM dbo.ProductRequestItems ri WHERE ri.LinkedProductId = p.ProductId) AS Requests,
+                CASE WHEN COL_LENGTH('dbo.Products', 'DeletedOn') IS NULL THEN 0 ELSE 1 END AS CanKeep
+            FROM dbo.Products p WITH (UPDLOCK, HOLDLOCK)
+            WHERE p.ProductId = @Id
+              AND p.CategoryId IS NOT NULL
+        `;
+    },
+
+    GET_CATEGORY_PRODUCT_IDS: () => {
+        return `
+            SELECT
+                ProductId
+            FROM dbo.Products
+            WHERE CategoryId = @Id
+        `;
+    },
+
+    // Deletes a product that old orders or requests still need: it leaves the shop, its category, carts, wishlists and the
+    // home page, and its web link is freed. Photos and stock history stay with the old orders.
+    ARCHIVE_PRODUCT: () => {
+        return `
+            DELETE FROM dbo.CartItems
+            WHERE ProductId = @Id;
+            DELETE FROM dbo.WishlistItems
+            WHERE ProductId = @Id;
+            DELETE FROM dbo.HomeHeroSlots
+            WHERE ProductId = @Id;
+            UPDATE dbo.Products
+            SET DeletedOn = SYSUTCDATETIME(),
+                CategoryId = NULL,
+                IsActive = 0,
+                IsFeatured = 0,
+                Slug = 'deleted-' + LOWER(CONVERT(VARCHAR(36), ProductId)),
+                UpdatedOn = SYSUTCDATETIME()
+            WHERE ProductId = @Id
+        `;
+    },
+
+    // Photos, carts, wishlists and home page slots go with the product (ON DELETE CASCADE); its stock history goes here.
+    DELETE_PRODUCT: () => {
+        return `
+            DELETE FROM dbo.StockLedger
+            WHERE ProductId = @Id;
+            DELETE FROM dbo.Products
+            WHERE ProductId = @Id
         `;
     },
 
@@ -193,8 +281,8 @@ module.exports = {
         return `
             SELECT
                 (SELECT COUNT(*) FROM dbo.Products WHERE Slug = @Slug AND (@Id IS NULL OR ProductId <> @Id)) AS SlugTaken,
-                (SELECT COUNT(*) FROM dbo.Products WHERE @Isbn IS NOT NULL AND Isbn = @Isbn AND (@Id IS NULL OR ProductId <> @Id)) AS IsbnTaken,
-                (SELECT COUNT(*) FROM dbo.Products WHERE @Sku IS NOT NULL AND Sku = @Sku AND (@Id IS NULL OR ProductId <> @Id)) AS SkuTaken
+                (SELECT COUNT(*) FROM dbo.Products WHERE @Isbn IS NOT NULL AND Isbn = @Isbn AND CategoryId IS NOT NULL AND (@Id IS NULL OR ProductId <> @Id)) AS IsbnTaken,
+                (SELECT COUNT(*) FROM dbo.Products WHERE @Sku IS NOT NULL AND Sku = @Sku AND CategoryId IS NOT NULL AND (@Id IS NULL OR ProductId <> @Id)) AS SkuTaken
         `;
     },
 
@@ -204,6 +292,7 @@ module.exports = {
                 ProductId
             FROM dbo.Products
             WHERE ProductId = @Id
+              AND CategoryId IS NOT NULL
         `;
     },
 
@@ -309,6 +398,7 @@ module.exports = {
             SET IsActive = @Active,
                 UpdatedOn = SYSUTCDATETIME()
             WHERE ProductId = @Id
+              AND CategoryId IS NOT NULL
         `;
     },
 

@@ -16,6 +16,8 @@ module.exports = {
                 r.PaymentStatus,
                 r.QuoteTotal,
                 r.AcceptedOn,
+                r.PayMethod,
+                r.PayClaimedOn,
                 r.CreatedOn,
                 c.Name AS CustomerName,
                 (SELECT COUNT(*) FROM dbo.ProductRequestItems i WHERE i.RequestId = r.RequestId) AS ItemCount,
@@ -51,7 +53,7 @@ module.exports = {
                 i.GstPercent,
                 i.HsnCode,
                 i.IsAvailable,
-                i.LinkedProductId,
+                CASE WHEN p.CategoryId IS NULL THEN NULL ELSE i.LinkedProductId END AS LinkedProductId, -- not linked any more once deleted
                 p.Title AS LinkedProductTitle
             FROM dbo.ProductRequestItems i
             LEFT JOIN dbo.Products p ON p.ProductId = i.LinkedProductId
@@ -150,6 +152,8 @@ module.exports = {
             UPDATE dbo.ProductRequests
             SET Status = 'QUOTED',
                 QuoteItemsTotal = @ItemsTotal,
+                QuoteGstTotal = @GstTotal,
+                QuotePricesExclGst = 1,
                 QuoteShipping = @Shipping,
                 QuoteTotal = @Total,
                 QuoteValidUntil = @ValidUntil,
@@ -186,6 +190,7 @@ module.exports = {
             SET Status = 'PAID',
                 PaymentStatus = 'PAID',
                 AcceptedOn = ISNULL(AcceptedOn, SYSUTCDATETIME()),
+                PaidOn = SYSUTCDATETIME(),
                 UpdatedOn = SYSUTCDATETIME()
             WHERE RequestId = @Id
         `;

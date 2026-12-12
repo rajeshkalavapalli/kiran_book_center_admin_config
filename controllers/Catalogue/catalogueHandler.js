@@ -41,6 +41,18 @@ exports.updateCategory = async (req, res) => {
     }
 };
 
+exports.deleteCategory = async (req, res) => {
+    try {
+        const adminId = req.admin.adminId;
+        const { categoryId } = req.params;
+        const result = await catalogueService.deleteCategory(adminId, categoryId, { moveTo: req.query.moveTo, hideProducts: req.query.hideProducts, deleteProducts: req.query.deleteProducts });
+        return res.status(200).json(result);
+    } catch (err) {
+        if (!err.status) console.log('error while deleting the category', err);
+        return res.status(err.status || 500).json({ message: err.status ? err.message : 'Failed to delete the category.' });
+    }
+};
+
 exports.moveCategory = async (req, res) => {
     try {
         const { categoryId } = req.params;
@@ -112,6 +124,18 @@ exports.setProductActive = async (req, res) => {
     } catch (err) {
         if (!err.status) console.log('error while showing or hiding the product', err);
         return res.status(err.status || 500).json({ message: err.status ? err.message : 'Failed to show or hide the product.' });
+    }
+};
+
+exports.deleteProduct = async (req, res) => {
+    try {
+        const adminId = req.admin.adminId;
+        const { productId } = req.params;
+        const result = await catalogueService.deleteProduct(adminId, productId);
+        return res.status(200).json(result);
+    } catch (err) {
+        if (!err.status) console.log('error while deleting the product', err);
+        return res.status(err.status || 500).json({ message: err.status ? err.message : 'Failed to delete the product.' });
     }
 };
 

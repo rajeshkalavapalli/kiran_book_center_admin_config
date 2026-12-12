@@ -1,11 +1,16 @@
 // SQL for the dashboard and the reports page.
 // Query text only: each entry returns the SQL string, and dashboardDA.js runs it (sql.NAME()).
-// Dates are India time: the database stores UTC, so PlacedOn is shifted to +05:30 before taking the date.
+// Dates are India time: the database stores UTC, so dates are shifted to +05:30 before taking the day.
+// A sale is a shop order (counted on the day it was placed, unless cancelled) or a paid quote (counted on the day
+// its full payment was recorded, PaidOn). Both feed every sales figure below so the totals agree with the GST summary.
 
 const IST_DATE = (column) => `CAST(SWITCHOFFSET(${column}, '+05:30') AS DATE)`;
 
+// A paid quote line's value with GST (quotes from script 10 on are priced before GST; older ones include it). Needs aliases ri and r.
+const QUOTE_LINE_TOTAL = `CASE WHEN r.QuotePricesExclGst = 1 THEN CAST(ri.Qty * ri.QuotedUnitPrice * (1 + ISNULL(ri.GstPercent, 0) / 100.0) AS DECIMAL(14,2)) ELSE ri.Qty * ri.QuotedUnitPrice END`;
+
 module.exports = {
-    // Eight result sets: KPIs, low stock, needs attention, recent orders, sales per day (14 days),
+    // Eight result sets: KPIs, low stock, needs attention, recent sales, sales per day (14 days),
     // open-order pipeline, this month vs last month, top sellers this month.
     GET_DASHBOARD: () => {
         return `
@@ -14,18 +19,32 @@ module.exports = {
             DECLARE @MonthStart DATE = DATEFROMPARTS(YEAR(@Today), MONTH(@Today), 1);
             DECLARE @LastMonthStart DATE = DATEADD(MONTH, -1, @MonthStart);
             DECLARE @LastMonthSameDay DATE = DATEADD(MONTH, -1, DATEADD(DAY, 1, @Today));
+            DECLARE @SalesFrom DATE = CASE WHEN DATEADD(DAY, -13, @Today) < @LastMonthStart THEN DATEADD(DAY, -13, @Today) ELSE @LastMonthStart END;
+
+            -- Sales from the start of last month (or 14 days back, whichever is earlier)
+            DECLARE @Sales TABLE (Total DECIMAL(12,2) NOT NULL, SaleDate DATE NOT NULL);
+            INSERT INTO @Sales (Total, SaleDate)
+            SELECT GrandTotal, ${IST_DATE('PlacedOn')}
+            FROM dbo.Orders
+            WHERE Status <> 'CANCELLED'
+              AND ${IST_DATE('PlacedOn')} >= @SalesFrom
+            UNION ALL
+            SELECT QuoteTotal, ${IST_DATE('PaidOn')}
+            FROM dbo.ProductRequests
+            WHERE PaidOn IS NOT NULL
+              AND Status <> 'CANCELLED'
+              AND ${IST_DATE('PaidOn')} >= @SalesFrom;
 
             -- 1. KPIs
             SELECT
-                (SELECT COUNT(*) FROM dbo.Orders WHERE ${IST_DATE('PlacedOn')} = @Today) AS TodayOrders,
+                (SELECT COUNT(*) FROM @Sales WHERE SaleDate = @Today) AS TodayOrders,
                 (SELECT COUNT(*) FROM dbo.Orders WHERE Status = 'PLACED') AS ToConfirm,
                 (SELECT COUNT(*) FROM dbo.Orders WHERE Status <> 'CANCELLED' AND PaymentStatus = 'PENDING' AND PaymentMethod = 'UPI_LATER')
                   + (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL) AS PaymentsPending,
+                (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL AND PayClaimedOn IS NOT NULL) AS PaymentClaims,
                 (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status IN ('SUBMITTED', 'UNDER_REVIEW')) AS NewRequests,
-                (SELECT ISNULL(SUM(GrandTotal), 0) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @MonthStart) AS SalesThisMonth,
-                (SELECT ISNULL(SUM(GrandTotal), 0) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @LastMonthStart AND ${IST_DATE('PlacedOn')} < @LastMonthSameDay) AS SalesLastMonthToDate;
+                (SELECT ISNULL(SUM(Total), 0) FROM @Sales WHERE SaleDate >= @MonthStart) AS SalesThisMonth,
+                (SELECT ISNULL(SUM(Total), 0) FROM @Sales WHERE SaleDate >= @LastMonthStart AND SaleDate < @LastMonthSameDay) AS SalesLastMonthToDate;
 
             -- 2. Low stock
             SELECT
@@ -38,7 +57,7 @@ module.exports = {
               AND StockQty <= LowStockAt
             ORDER BY StockQty, Title;
 
-            -- 3. Needs attention
+            -- 3. Needs attention (a customer saying they've paid comes with their method and reference)
             SELECT
                 kind,
                 id,
@@ -61,36 +80,52 @@ module.exports = {
                 FROM dbo.ProductRequests
                 WHERE Status IN ('SUBMITTED', 'UNDER_REVIEW')
                 UNION ALL
-                SELECT 'request', RequestId, RequestNo, 'Quote accepted, waiting for payment', QuoteTotal, AcceptedOn
+                SELECT 'request', RequestId, RequestNo,
+                       CASE
+                           WHEN PayClaimedOn IS NOT NULL
+                               THEN 'Customer says paid by ' + CASE PayMethod WHEN 'UPI' THEN 'UPI' ELSE 'bank transfer' END
+                                    + ISNULL(' · ref ' + PayClaimRef, '') + ': check and record payment'
+                           WHEN PayMethod = 'SHOP' THEN 'Will pay at the shop on collection'
+                           ELSE 'Quote accepted, waiting for payment'
+                       END,
+                       QuoteTotal, ISNULL(PayClaimedOn, AcceptedOn)
                 FROM dbo.ProductRequests
                 WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL
             ) a
             ORDER BY onDate;
 
-            -- 4. Recent orders
+            -- 4. Recent sales: shop orders and paid quotes together
             SELECT TOP 6
-                o.OrderId,
-                o.OrderNo,
-                o.Status,
-                o.PaymentStatus,
-                o.GrandTotal,
-                o.PlacedOn,
-                c.Name AS CustomerName
-            FROM dbo.Orders o
-            JOIN dbo.Customers c ON c.CustomerId = o.CustomerId
-            ORDER BY o.PlacedOn DESC;
+                Kind,
+                Id,
+                No,
+                Status,
+                PaymentStatus,
+                Total,
+                OnDate,
+                CustomerName
+            FROM (
+                SELECT 'order' AS Kind, o.OrderId AS Id, o.OrderNo AS No, o.Status, o.PaymentStatus, o.GrandTotal AS Total, o.PlacedOn AS OnDate, c.Name AS CustomerName
+                FROM dbo.Orders o
+                JOIN dbo.Customers c ON c.CustomerId = o.CustomerId
+                UNION ALL
+                SELECT 'request', r.RequestId, r.RequestNo, r.Status, r.PaymentStatus, r.QuoteTotal, r.PaidOn, ISNULL(c.Name, r.ContactName)
+                FROM dbo.ProductRequests r
+                LEFT JOIN dbo.Customers c ON c.CustomerId = r.CustomerId
+                WHERE r.PaidOn IS NOT NULL
+            ) x
+            ORDER BY OnDate DESC;
 
             -- 5. Sales per day for the last 14 days
             SELECT
-                CONVERT(CHAR(10), ${IST_DATE('PlacedOn')}, 23) AS date,
+                CONVERT(CHAR(10), SaleDate, 23) AS date,
                 COUNT(*) AS orders,
-                SUM(GrandTotal) AS total
-            FROM dbo.Orders
-            WHERE Status <> 'CANCELLED'
-              AND ${IST_DATE('PlacedOn')} > DATEADD(DAY, -14, @Today)
-            GROUP BY ${IST_DATE('PlacedOn')};
+                SUM(Total) AS total
+            FROM @Sales
+            WHERE SaleDate > DATEADD(DAY, -14, @Today)
+            GROUP BY SaleDate;
 
-            -- 6. Open-order pipeline
+            -- 6. Open-order pipeline (shop orders; quotes are followed on the Requests page)
             SELECT
                 Status,
                 COUNT(*) AS N
@@ -100,31 +135,78 @@ module.exports = {
 
             -- 7. This month vs the same days last month
             SELECT
-                (SELECT COUNT(*) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @MonthStart) AS OrdersThisMonth,
-                (SELECT AVG(GrandTotal) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @MonthStart) AS AvgThisMonth,
-                (SELECT COUNT(*) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @LastMonthStart AND ${IST_DATE('PlacedOn')} < @LastMonthSameDay) AS OrdersLastMonthToDate,
-                (SELECT AVG(GrandTotal) FROM dbo.Orders
-                  WHERE Status <> 'CANCELLED' AND ${IST_DATE('PlacedOn')} >= @LastMonthStart AND ${IST_DATE('PlacedOn')} < @LastMonthSameDay) AS AvgLastMonth,
+                (SELECT COUNT(*) FROM @Sales WHERE SaleDate >= @MonthStart) AS OrdersThisMonth,
+                (SELECT AVG(Total) FROM @Sales WHERE SaleDate >= @MonthStart) AS AvgThisMonth,
+                (SELECT COUNT(*) FROM @Sales WHERE SaleDate >= @LastMonthStart AND SaleDate < @LastMonthSameDay) AS OrdersLastMonthToDate,
+                (SELECT AVG(Total) FROM @Sales WHERE SaleDate >= @LastMonthStart AND SaleDate < @LastMonthSameDay) AS AvgLastMonth,
                 (SELECT ISNULL(SUM(GrandTotal), 0) FROM dbo.Orders WHERE Status <> 'CANCELLED' AND PaymentStatus = 'PENDING')
                   + (SELECT ISNULL(SUM(QuoteTotal), 0) FROM dbo.ProductRequests WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL) AS PendingAmount;
 
-            -- 8. Top sellers this month
+            -- 8. Top sellers this month (shop order lines + paid quote lines linked to a catalogue product)
             SELECT TOP 5
-                i.ProductId,
-                MAX(i.Title) AS Title,
+                x.ProductId,
+                MAX(ISNULL(p.Title, x.Title)) AS Title,
                 MAX(p.ProductType) AS ProductType,
-                SUM(i.Qty) AS qty,
-                SUM(i.LineTotal) AS total
-            FROM dbo.OrderItems i
-            JOIN dbo.Orders o ON o.OrderId = i.OrderId
-            LEFT JOIN dbo.Products p ON p.ProductId = i.ProductId
-            WHERE o.Status <> 'CANCELLED'
-              AND ${IST_DATE('o.PlacedOn')} >= @MonthStart
-            GROUP BY i.ProductId
+                MAX(CASE WHEN p.CategoryId IS NULL THEN 1 ELSE 0 END) AS IsDeleted,
+                SUM(x.Qty) AS qty,
+                SUM(x.LineTotal) AS total
+            FROM (
+                SELECT i.ProductId, i.Title, i.Qty, i.LineTotal
+                FROM dbo.OrderItems i
+                JOIN dbo.Orders o ON o.OrderId = i.OrderId
+                WHERE o.Status <> 'CANCELLED'
+                  AND ${IST_DATE('o.PlacedOn')} >= @MonthStart
+                UNION ALL
+                SELECT ri.LinkedProductId, ri.Title, ri.Qty, ${QUOTE_LINE_TOTAL}
+                FROM dbo.ProductRequestItems ri
+                JOIN dbo.ProductRequests r ON r.RequestId = ri.RequestId
+                WHERE r.PaidOn IS NOT NULL
+                  AND r.Status <> 'CANCELLED'
+                  AND ${IST_DATE('r.PaidOn')} >= @MonthStart
+                  AND ri.LinkedProductId IS NOT NULL
+                  AND ri.QuotedUnitPrice IS NOT NULL
+                  AND ISNULL(ri.IsAvailable, 1) = 1
+            ) x
+            LEFT JOIN dbo.Products p ON p.ProductId = x.ProductId
+            GROUP BY x.ProductId
             ORDER BY total DESC;
+        `;
+    },
+
+    // The admin screens' "anything new?" check (every ~20 s). Two result sets:
+    //   1. the newest status-history id of orders and of requests (every change to an order or request adds a history row)
+    //   2. the newest change made by a customer (new order, new request, accepted quote, "I've paid", cancelled...)
+    GET_ACTIVITY: () => {
+        return `
+            SELECT
+                ISNULL((SELECT MAX(HistoryId) FROM dbo.OrderStatusHistory), 0) AS OrdersAt,
+                ISNULL((SELECT MAX(HistoryId) FROM dbo.RequestStatusHistory), 0) AS RequestsAt;
+
+            SELECT TOP 1
+                kind,
+                historyId,
+                id,
+                no,
+                status,
+                note,
+                changedOn,
+                customerName
+            FROM (
+                SELECT TOP 1 'order' AS kind, h.HistoryId AS historyId, o.OrderId AS id, o.OrderNo AS no, h.Status AS status, h.Note AS note, h.ChangedOn AS changedOn, c.Name AS customerName
+                FROM dbo.OrderStatusHistory h
+                JOIN dbo.Orders o ON o.OrderId = h.OrderId
+                LEFT JOIN dbo.Customers c ON c.CustomerId = o.CustomerId
+                WHERE h.ChangedByType = 'CUSTOMER'
+                ORDER BY h.HistoryId DESC
+                UNION ALL
+                SELECT TOP 1 'request', h.HistoryId, r.RequestId, r.RequestNo, h.Status, h.Note, h.ChangedOn, ISNULL(c.Name, r.ContactName)
+                FROM dbo.RequestStatusHistory h
+                JOIN dbo.ProductRequests r ON r.RequestId = h.RequestId
+                LEFT JOIN dbo.Customers c ON c.CustomerId = r.CustomerId
+                WHERE h.ChangedByType = 'CUSTOMER'
+                ORDER BY h.HistoryId DESC
+            ) x
+            ORDER BY changedOn DESC;
         `;
     },
 
@@ -134,69 +216,89 @@ module.exports = {
         return `
             DECLARE @FromD DATE = @From, @ToD DATE = @To;
 
-            -- 1. Totals
-            SELECT
-                COUNT(*) AS OrderCount,
-                ISNULL(SUM(GrandTotal), 0) AS Sales,
-                ISNULL(SUM(MrpTotal - Subtotal), 0) AS SavingsGiven
-            FROM dbo.Orders
-            WHERE Status <> 'CANCELLED'
-              AND ${IST_DATE('PlacedOn')} BETWEEN @FromD AND @ToD;
-
-            -- 2. Sales per day
-            SELECT
-                CONVERT(CHAR(10), ${IST_DATE('PlacedOn')}, 23) AS date,
-                COUNT(*) AS orders,
-                SUM(GrandTotal) AS total
+            -- Sales in the range. Method: the order's payment method, or QUOTE_<how it was paid> for a paid quote.
+            DECLARE @Sales TABLE (Total DECIMAL(12,2) NOT NULL, Savings DECIMAL(12,2) NOT NULL, SaleDate DATE NOT NULL, Method VARCHAR(20) NOT NULL);
+            INSERT INTO @Sales (Total, Savings, SaleDate, Method)
+            SELECT GrandTotal, MrpTotal - Subtotal, ${IST_DATE('PlacedOn')}, PaymentMethod
             FROM dbo.Orders
             WHERE Status <> 'CANCELLED'
               AND ${IST_DATE('PlacedOn')} BETWEEN @FromD AND @ToD
-            GROUP BY ${IST_DATE('PlacedOn')};
+            UNION ALL
+            SELECT r.QuoteTotal, 0, ${IST_DATE('r.PaidOn')},
+                   'QUOTE_' + ISNULL((SELECT TOP 1 p.Method FROM dbo.Payments p
+                                      WHERE p.RequestId = r.RequestId AND p.Direction = 'IN' ORDER BY p.Amount DESC), 'OTHER')
+            FROM dbo.ProductRequests r
+            WHERE r.PaidOn IS NOT NULL
+              AND r.Status <> 'CANCELLED'
+              AND ${IST_DATE('r.PaidOn')} BETWEEN @FromD AND @ToD;
+
+            -- Lines sold in the range: shop order lines and the available, priced lines of paid quotes
+            DECLARE @Lines TABLE (ProductId UNIQUEIDENTIFIER NULL, Title NVARCHAR(400) NOT NULL, Qty INT NOT NULL, LineTotal DECIMAL(14,2) NOT NULL);
+            INSERT INTO @Lines (ProductId, Title, Qty, LineTotal)
+            SELECT i.ProductId, i.Title, i.Qty, i.LineTotal
+            FROM dbo.OrderItems i
+            JOIN dbo.Orders o ON o.OrderId = i.OrderId
+            WHERE o.Status <> 'CANCELLED'
+              AND ${IST_DATE('o.PlacedOn')} BETWEEN @FromD AND @ToD
+            UNION ALL
+            SELECT ri.LinkedProductId, ri.Title, ri.Qty, ${QUOTE_LINE_TOTAL}
+            FROM dbo.ProductRequestItems ri
+            JOIN dbo.ProductRequests r ON r.RequestId = ri.RequestId
+            WHERE r.PaidOn IS NOT NULL
+              AND r.Status <> 'CANCELLED'
+              AND ${IST_DATE('r.PaidOn')} BETWEEN @FromD AND @ToD
+              AND ri.QuotedUnitPrice IS NOT NULL
+              AND ISNULL(ri.IsAvailable, 1) = 1;
+
+            -- 1. Totals
+            SELECT
+                COUNT(*) AS OrderCount,
+                ISNULL(SUM(Total), 0) AS Sales,
+                ISNULL(SUM(Savings), 0) AS SavingsGiven
+            FROM @Sales;
+
+            -- 2. Sales per day
+            SELECT
+                CONVERT(CHAR(10), SaleDate, 23) AS date,
+                COUNT(*) AS orders,
+                SUM(Total) AS total
+            FROM @Sales
+            GROUP BY SaleDate;
 
             -- 3. Items sold
             SELECT
-                ISNULL(SUM(i.Qty), 0) AS ItemsSold
-            FROM dbo.OrderItems i
-            JOIN dbo.Orders o ON o.OrderId = i.OrderId
-            WHERE o.Status <> 'CANCELLED'
-              AND ${IST_DATE('o.PlacedOn')} BETWEEN @FromD AND @ToD;
+                ISNULL(SUM(Qty), 0) AS ItemsSold
+            FROM @Lines;
 
-            -- 4. Sales by top-level category
+            -- 4. Sales by top-level category (lines linked to a catalogue product; products deleted since are one group)
             SELECT
-                ISNULL(top_c.Name, c.Name) AS name,
-                SUM(i.Qty) AS qty,
-                SUM(i.LineTotal) AS total
-            FROM dbo.OrderItems i
-            JOIN dbo.Orders o ON o.OrderId = i.OrderId
-            JOIN dbo.Products p ON p.ProductId = i.ProductId
-            JOIN dbo.Categories c ON c.CategoryId = p.CategoryId
+                COALESCE(top_c.Name, c.Name, N'Deleted products') AS name,
+                SUM(l.Qty) AS qty,
+                SUM(l.LineTotal) AS total
+            FROM @Lines l
+            JOIN dbo.Products p ON p.ProductId = l.ProductId
+            LEFT JOIN dbo.Categories c ON c.CategoryId = p.CategoryId
             LEFT JOIN dbo.Categories top_c ON top_c.CategoryId = c.ParentCategoryId
-            WHERE o.Status <> 'CANCELLED'
-              AND ${IST_DATE('o.PlacedOn')} BETWEEN @FromD AND @ToD
-            GROUP BY ISNULL(top_c.Name, c.Name)
+            GROUP BY COALESCE(top_c.Name, c.Name, N'Deleted products')
             ORDER BY total DESC;
 
-            -- 5. Best sellers
+            -- 5. Best sellers (catalogue products by product, quote lines not in the catalogue by title)
             SELECT TOP 10
-                i.Title AS title,
-                SUM(i.Qty) AS qty,
-                SUM(i.LineTotal) AS total
-            FROM dbo.OrderItems i
-            JOIN dbo.Orders o ON o.OrderId = i.OrderId
-            WHERE o.Status <> 'CANCELLED'
-              AND ${IST_DATE('o.PlacedOn')} BETWEEN @FromD AND @ToD
-            GROUP BY i.ProductId, i.Title
+                MAX(ISNULL(p.Title, l.Title)) AS title,
+                SUM(l.Qty) AS qty,
+                SUM(l.LineTotal) AS total
+            FROM @Lines l
+            LEFT JOIN dbo.Products p ON p.ProductId = l.ProductId
+            GROUP BY ISNULL(CAST(l.ProductId AS NVARCHAR(36)), l.Title)
             ORDER BY total DESC;
 
             -- 6. Payment split
             SELECT
-                PaymentMethod AS method,
+                Method AS method,
                 COUNT(*) AS count,
-                SUM(GrandTotal) AS total
-            FROM dbo.Orders
-            WHERE Status <> 'CANCELLED'
-              AND ${IST_DATE('PlacedOn')} BETWEEN @FromD AND @ToD
-            GROUP BY PaymentMethod
+                SUM(Total) AS total
+            FROM @Sales
+            GROUP BY Method
             ORDER BY total DESC;
 
             -- 7. GST summary by rate (from issued invoices)

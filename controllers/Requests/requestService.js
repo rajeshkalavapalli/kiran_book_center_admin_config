@@ -80,7 +80,8 @@ exports.startReview = async (adminId, requestId) => {
 
 /**
  * Sends (or updates) the quote.
- * quoteData: { lines: [{ LineNumber, QuotedUnitPrice, GstPercent, HsnCode, IsAvailable }], shipping, validUntil, note }
+ * quoteData: { lines: [{ LineNumber, QuotedUnitPrice (before GST), GstPercent, HsnCode, IsAvailable }], shipping, validUntil, note
+ * Total = items before GST + GST on each line + delivery. }
  */
 exports.sendQuote = async (adminId, requestId, quoteData) => {
     try {
@@ -97,6 +98,7 @@ exports.sendQuote = async (adminId, requestId, quoteData) => {
             if (r.AcceptedOn) throw fail(409, 'The customer already accepted this quote. Record the payment instead.');
             const items = await requestDA.getRequestItems(tx, id);
             let itemsTotal = 0;
+            let gstTotal = 0;
             let available = 0;
             for (const item of items) {
                 const l = lines.find((x) => Number(x.LineNumber) === item.LineNumber) || {};
@@ -107,15 +109,18 @@ exports.sendQuote = async (adminId, requestId, quoteData) => {
                 if (l.HsnCode && !/^\d{4,8}$/.test(l.HsnCode)) throw fail(400, 'HSN codes are 4 to 8 digits.');
                 if (isAvailable) {
                     if (!(price > 0)) throw fail(400, 'Enter a price for every available line.');
-                    itemsTotal += price * item.Qty;
+                    const lineValue = money(price * item.Qty); // price is before GST
+                    itemsTotal += lineValue;
+                    gstTotal += money((lineValue * gst) / 100);
                     available += 1;
                 }
                 await requestDA.updateRequestItemQuote(tx, id, { lineNumber: item.LineNumber, isAvailable, price, gstPercent: gst, hsnCode: text(l.HsnCode, 8) });
             }
             if (!available) throw fail(400, 'Nothing is marked available. Use "Can\'t supply" instead.');
             itemsTotal = money(itemsTotal);
-            total = money(itemsTotal + ship);
-            await requestDA.updateRequestQuote(tx, id, { itemsTotal, shipping: ship, total, validUntil, note: text(note, 1000) });
+            gstTotal = money(gstTotal);
+            total = money(itemsTotal + gstTotal + ship);
+            await requestDA.updateRequestQuote(tx, id, { itemsTotal, gstTotal, shipping: ship, total, validUntil, note: text(note, 1000) });
             await requestDA.insertRequestHistory(tx, { requestId: id, status: 'QUOTED', note: `Quote sent: ₹${total.toLocaleString('en-IN')}`, adminId });
         });
         await audit({ actorId: adminId, action: 'REQUEST_QUOTED', entityType: 'Request', entityId: id, details: { total } });
