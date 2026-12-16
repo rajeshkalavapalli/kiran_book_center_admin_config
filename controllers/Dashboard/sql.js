@@ -38,10 +38,13 @@ module.exports = {
             -- 1. KPIs
             SELECT
                 (SELECT COUNT(*) FROM @Sales WHERE SaleDate = @Today) AS TodayOrders,
-                (SELECT COUNT(*) FROM dbo.Orders WHERE Status = 'PLACED') AS ToConfirm,
+                (SELECT COUNT(*) FROM dbo.Orders WHERE Status = 'PLACED' AND NOT (PaymentMethod = 'RAZORPAY' AND PaymentStatus = 'PENDING')) AS ToConfirm,
                 (SELECT COUNT(*) FROM dbo.Orders WHERE Status <> 'CANCELLED' AND PaymentStatus = 'PENDING' AND PaymentMethod = 'UPI_LATER')
                   + (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL) AS PaymentsPending,
                 (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status = 'QUOTED' AND AcceptedOn IS NOT NULL AND PayClaimedOn IS NOT NULL) AS PaymentClaims,
+                (SELECT COUNT(*) FROM dbo.Orders o
+                 WHERE o.Status <> 'CANCELLED' AND o.PaymentStatus = 'PENDING'
+                   AND EXISTS (SELECT 1 FROM dbo.OrderStatusHistory h WHERE h.OrderId = o.OrderId AND h.Status = 'PAYMENT_SENT')) AS OrderPaymentClaims,
                 (SELECT COUNT(*) FROM dbo.ProductRequests WHERE Status IN ('SUBMITTED', 'UNDER_REVIEW')) AS NewRequests,
                 (SELECT ISNULL(SUM(Total), 0) FROM @Sales WHERE SaleDate >= @MonthStart) AS SalesThisMonth,
                 (SELECT ISNULL(SUM(Total), 0) FROM @Sales WHERE SaleDate >= @LastMonthStart AND SaleDate < @LastMonthSameDay) AS SalesLastMonthToDate;
@@ -66,13 +69,29 @@ module.exports = {
                 amount,
                 onDate
             FROM (
-                SELECT 'order' AS kind, OrderId AS id, OrderNo AS no, 'New order to confirm' AS text, GrandTotal AS amount, PlacedOn AS onDate
-                FROM dbo.Orders
-                WHERE Status = 'PLACED'
+                SELECT 'order' AS kind, o.OrderId AS id, o.OrderNo AS no,
+                       CASE
+                           WHEN o.PaymentStatus = 'PENDING' AND s.ChangedOn IS NOT NULL
+                               THEN 'Customer says paid by UPI' + ISNULL(' · ref ' + s.Note, '') + ': check and record payment'
+                           WHEN o.Status = 'PLACED' THEN 'New order to confirm'
+                           ELSE 'UPI payment not recorded'
+                       END AS text,
+                       o.GrandTotal AS amount, o.PlacedOn AS onDate
+                FROM dbo.Orders o
+                OUTER APPLY (
+                    SELECT TOP 1 ChangedOn, Note
+                    FROM dbo.OrderStatusHistory
+                    WHERE OrderId = o.OrderId
+                      AND Status = 'PAYMENT_SENT'
+                    ORDER BY HistoryId DESC
+                ) s
+                WHERE (o.Status = 'PLACED' AND NOT (o.PaymentMethod = 'RAZORPAY' AND o.PaymentStatus = 'PENDING')) -- not yet paid online: cancelled by itself if it stays unpaid
+                   OR (o.Status <> 'CANCELLED' AND o.PaymentStatus = 'PENDING' AND o.PaymentMethod = 'UPI_LATER')
                 UNION ALL
-                SELECT 'order', OrderId, OrderNo, 'UPI payment not recorded', GrandTotal, PlacedOn
-                FROM dbo.Orders
-                WHERE Status NOT IN ('PLACED', 'CANCELLED') AND PaymentStatus = 'PENDING' AND PaymentMethod = 'UPI_LATER'
+                SELECT 'order', o.OrderId, o.OrderNo, 'Cancelled after payment: refund the customer', p.Paid, o.UpdatedOn
+                FROM dbo.Orders o
+                CROSS APPLY (SELECT SUM(CASE WHEN Direction = 'IN' THEN Amount ELSE -Amount END) AS Paid FROM dbo.Payments WHERE OrderId = o.OrderId) p
+                WHERE o.Status = 'CANCELLED' AND p.Paid > 0
                 UNION ALL
                 SELECT 'request', RequestId, RequestNo,
                        CASE WHEN RequestType = 'BULK' THEN 'Bulk enquiry: ' + ISNULL(InstitutionName, '') ELSE 'Book request to quote' END,

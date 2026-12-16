@@ -77,8 +77,26 @@ exports.getProductImages = async (productId) => {
     return await customQuery(sql.GET_PRODUCT_IMAGES(), { Id: productId });
 };
 
-exports.checkProductTaken = async ({ productId, slug, isbn, sku }) => {
-    const [row] = await customQuery(sql.CHECK_PRODUCT_TAKEN(), { Id: productId, Slug: slug, Isbn: isbn, Sku: sku });
+exports.getSimilarSlugs = async (base) => {
+    const rows = await customQuery(sql.GET_SIMILAR_SLUGS(), { Base: base });
+    return rows.map((r) => r.Slug);
+};
+
+exports.checkProductTaken = async (productId, v) => {
+    const [row] = await customQuery(sql.CHECK_PRODUCT_TAKEN(), {
+        Id: productId,
+        Title: v.Title,
+        ProductType: v.ProductType,
+        Author: v.Author,
+        Publisher: v.Publisher,
+        Edition: v.Edition,
+        PublishYear: v.PublishYear,
+        ClassLevel: v.ClassLevel,
+        Board: v.Board,
+        Language: v.Language,
+        Isbn: v.Isbn,
+        Sku: v.Sku,
+    });
     return row;
 };
 

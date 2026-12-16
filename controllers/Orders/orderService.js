@@ -91,6 +91,7 @@ exports.advanceOrder = async (adminId, orderId, stepData = {}) => {
             const o = await lockedOrder(tx, id);
             const next = NEXT[o.FulfilmentType][o.Status];
             if (!next) throw fail(409, 'This order has no next step.');
+            if (o.PaymentMethod === 'RAZORPAY' && o.PaymentStatus === 'PENDING') throw fail(409, "The customer hasn't completed the online payment yet. It is marked paid by itself when they do.");
             const notes = [];
             if (next === 'SHIPPED') {
                 const courierName = text(stepData.courierName, 80);
@@ -169,6 +170,31 @@ exports.recordOrderPayment = async (adminId, orderId, paymentData) => {
         return result;
     } catch (err) {
         if (!err.status) console.log('error in orderService.recordOrderPayment', err);
+        throw err;
+    }
+};
+
+// The shop has sent the money of a cancelled order back (from the Razorpay dashboard, UPI or bank). Records it.
+exports.recordOrderRefund = async (adminId, orderId, reference) => {
+    try {
+        const id = needGuid(orderId, 'order');
+        const ref = text(reference, 100);
+        if (!ref) throw fail(400, 'Enter the refund reference number.');
+        await orderDA.withTransaction(async (tx) => {
+            const o = await lockedOrder(tx, id);
+            if (o.Status !== 'CANCELLED') throw fail(409, 'Cancel the order first.');
+            const amount = money(await orderDA.getOrderPaidSoFar(tx, id));
+            if (!(amount > 0)) throw fail(409, 'There is nothing to refund on this order.');
+            const method = o.PaymentMethod === 'RAZORPAY' ? 'RAZORPAY' : 'UPI';
+            await orderDA.insertOrderRefund(tx, id, { method, amount, reference: ref, adminId });
+            await orderDA.markOrderRefunded(tx, id);
+            await orderDA.insertOrderHistory(tx, { orderId: id, status: 'PAYMENT', note: `Refunded ₹${amount} · ${ref}`, adminId });
+        });
+        await audit({ actorId: adminId, action: 'ORDER_REFUND', entityType: 'Order', entityId: id });
+        const result = await exports.getOrderById(id);
+        return result;
+    } catch (err) {
+        if (!err.status) console.log('error in orderService.recordOrderRefund', err);
         throw err;
     }
 };

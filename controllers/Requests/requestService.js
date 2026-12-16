@@ -80,7 +80,8 @@ exports.startReview = async (adminId, requestId) => {
 
 /**
  * Sends (or updates) the quote.
- * quoteData: { lines: [{ LineNumber, QuotedUnitPrice (before GST), GstPercent, HsnCode, IsAvailable }], shipping, validUntil, note
+ * quoteData: { lines: [{ LineNumber, Mrp, DiscountPercent, GstPercent, HsnCode, IsAvailable }], shipping, validUntil, note
+ * Price of a line = MRP less the discount, rounded to paise; GST is added on top of it.
  * Total = items before GST + GST on each line + delivery. }
  */
 exports.sendQuote = async (adminId, requestId, quoteData) => {
@@ -103,18 +104,22 @@ exports.sendQuote = async (adminId, requestId, quoteData) => {
             for (const item of items) {
                 const l = lines.find((x) => Number(x.LineNumber) === item.LineNumber) || {};
                 const isAvailable = l.IsAvailable !== false;
-                const price = isAvailable ? money(l.QuotedUnitPrice) : null;
+                const mrp = isAvailable ? money(l.Mrp) : null;
+                const discount = isAvailable ? Number(l.DiscountPercent) || 0 : null;
+                const price = isAvailable ? money((mrp * (100 - discount)) / 100) : null;
                 const gst = Number(l.GstPercent) || 0;
                 if (!GST_RATES.includes(gst)) throw fail(400, 'Choose a valid GST rate on every line.');
                 if (l.HsnCode && !/^\d{4,8}$/.test(l.HsnCode)) throw fail(400, 'HSN codes are 4 to 8 digits.');
                 if (isAvailable) {
-                    if (!(price > 0)) throw fail(400, 'Enter a price for every available line.');
+                    if (!(mrp > 0)) throw fail(400, 'Enter the MRP for every available line.');
+                    if (!(discount >= 0 && discount < 100)) throw fail(400, 'The discount must be between 0 and 99%.');
+                    if (!(price > 0)) throw fail(400, 'A discount is too high: the price became 0.');
                     const lineValue = money(price * item.Qty); // price is before GST
                     itemsTotal += lineValue;
                     gstTotal += money((lineValue * gst) / 100);
                     available += 1;
                 }
-                await requestDA.updateRequestItemQuote(tx, id, { lineNumber: item.LineNumber, isAvailable, price, gstPercent: gst, hsnCode: text(l.HsnCode, 8) });
+                await requestDA.updateRequestItemQuote(tx, id, { lineNumber: item.LineNumber, isAvailable, mrp, discount, price, gstPercent: gst, hsnCode: text(l.HsnCode, 8) });
             }
             if (!available) throw fail(400, 'Nothing is marked available. Use "Can\'t supply" instead.');
             itemsTotal = money(itemsTotal);
@@ -194,6 +199,7 @@ exports.advanceRequest = async (adminId, requestId, stepData = {}) => {
             const r = await lockedRequest(tx, id);
             const next = NEXT[r.FulfilmentType][r.Status];
             if (!next) throw fail(409, 'No next step.');
+            await issueInvoice(tx, { kind: 'request', id }); // a quote paid online has none yet; does nothing when there is one
             let note = null;
             if (next === 'DISPATCHED') {
                 const courierName = text(stepData.courierName, 80);

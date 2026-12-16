@@ -22,10 +22,18 @@ module.exports = {
                 o.PlacedOn,
                 z.Name AS ZoneName,
                 c.Name AS CustomerName,
-                c.Mobile AS CustomerMobile
+                c.Mobile AS CustomerMobile,
+                s.ChangedOn AS PaymentSentOn -- the customer said they've paid
             FROM dbo.Orders o
             JOIN dbo.Customers c ON c.CustomerId = o.CustomerId
             LEFT JOIN dbo.ShippingZones z ON z.ZoneId = o.ShippingZoneId
+            OUTER APPLY (
+                SELECT TOP 1 ChangedOn, Note
+                FROM dbo.OrderStatusHistory
+                WHERE OrderId = o.OrderId
+                  AND Status = 'PAYMENT_SENT'
+                ORDER BY HistoryId DESC
+            ) s
             WHERE (@Q IS NULL OR o.OrderNo LIKE @Q OR c.Name LIKE @Q OR c.Mobile LIKE @Q OR o.ShipName LIKE @Q)
               AND (@Status IS NULL OR (@Status = 'OPEN' AND o.Status NOT IN ('DELIVERED', 'PICKED_UP', 'CANCELLED')) OR o.Status = @Status)
               AND (@Payment IS NULL OR o.PaymentStatus = @Payment)
@@ -41,9 +49,18 @@ module.exports = {
         return `
             SELECT
                 o.*,
-                z.Name AS ZoneName
+                z.Name AS ZoneName,
+                s.ChangedOn AS PaymentSentOn,
+                s.Note AS PaymentSentRef
             FROM dbo.Orders o
             LEFT JOIN dbo.ShippingZones z ON z.ZoneId = o.ShippingZoneId
+            OUTER APPLY (
+                SELECT TOP 1 ChangedOn, Note
+                FROM dbo.OrderStatusHistory
+                WHERE OrderId = o.OrderId
+                  AND Status = 'PAYMENT_SENT'
+                ORDER BY HistoryId DESC
+            ) s
             WHERE o.OrderId = @Id;
 
             SELECT
@@ -60,6 +77,7 @@ module.exports = {
                 p.Slug,
                 p.ProductType,
                 p.Author,
+                p.Publisher,
                 (SELECT TOP 1 StorageKey FROM dbo.ProductImages pi WHERE pi.ProductId = i.ProductId ORDER BY pi.IsPrimary DESC, pi.SortOrder) AS ImageKey
             FROM dbo.OrderItems i
             LEFT JOIN dbo.Products p ON p.ProductId = i.ProductId
@@ -221,6 +239,37 @@ module.exports = {
                 @AdminId,
                 @Note
             )
+        `;
+    },
+
+    INSERT_ORDER_REFUND: () => {
+        return `
+            INSERT INTO dbo.Payments (
+                OrderId,
+                Method,
+                Direction,
+                Amount,
+                Reference,
+                ReceivedOn,
+                RecordedBy
+            ) VALUES (
+                @OrderId,
+                @Method,
+                'REFUND',
+                @Amount,
+                @Reference,
+                SYSUTCDATETIME(),
+                @AdminId
+            )
+        `;
+    },
+
+    MARK_ORDER_REFUNDED: () => {
+        return `
+            UPDATE dbo.Orders
+            SET PaymentStatus = 'REFUNDED',
+                UpdatedOn = SYSUTCDATETIME()
+            WHERE OrderId = @Id
         `;
     },
 

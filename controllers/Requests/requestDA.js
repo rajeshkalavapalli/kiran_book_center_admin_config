@@ -30,6 +30,8 @@ exports.updateRequestItemQuote = async (tx, requestId, line) => {
         Id: requestId,
         LineNumber: line.lineNumber,
         IsAvailable: line.isAvailable,
+        Mrp: line.mrp,
+        DiscountPercent: line.discount,
         Price: line.price,
         GstPercent: line.gstPercent,
         HsnCode: line.hsnCode,

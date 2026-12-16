@@ -1,6 +1,6 @@
 {
   "name": "kiran-book-center-admin-config",
-  "version": "0.1.16",
+  "version": "0.1.20",
   "description": "Kiran Book Center admin API: products, stock, orders, requests, GST invoices, reports, settings.",
   "main": "app.js",
   "private": true,

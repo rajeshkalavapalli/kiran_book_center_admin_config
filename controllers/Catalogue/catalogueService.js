@@ -1,5 +1,5 @@
 // Business rules for categories, products, photos and stock: validation (same rules as the database
-// CHECK constraints), unique slug/ISBN/SKU, two-level categories, photo uploads and stock movements.
+// CHECK constraints), no exact duplicates, unique ISBN/SKU, two-level categories, photo uploads and stock movements.
 // No SQL and no req/res here: the database goes through catalogueDA.js, the HTTP side is catalogueHandler.js.
 // Each exported function: try → do the work → return the result; catch → log unexpected errors → throw to the handler.
 const crypto = require('crypto');
@@ -100,7 +100,6 @@ const productValues = (body) => ({
     ProductType: body.ProductType,
     CategoryId: body.CategoryId,
     Title: text(body.Title, 250),
-    Slug: slugify(body.Slug || body.Title),
     Author: text(body.Author, 200),
     Publisher: text(body.Publisher, 150),
     Isbn: text(body.Isbn, 13),
@@ -119,9 +118,23 @@ const productValues = (body) => ({
     HsnCode: text(body.HsnCode, 8),
     LowStockAt: Number(body.LowStockAt),
     WeightGrams: body.WeightGrams ? Number(body.WeightGrams) : null,
+    FreeShipping: body.FreeShipping === true,
     IsFeatured: Boolean(body.IsFeatured),
     IsActive: body.IsActive !== false,
 });
+
+// The product's web link, made by itself: the title, then title + publisher or author when another product has it,
+// then a number. A title without any English letters (e.g. Telugu) starts from the product type.
+const freeSlug = async (v) => {
+    const base = slugify(v.Title) || v.ProductType.toLowerCase();
+    const taken = new Set((await catalogueDA.getSimilarSlugs(base)).map((s) => s.toLowerCase()));
+    const named = [v.Publisher, v.Author].map(slugify).filter(Boolean).map((n) => `${base}-${n}`);
+    const free = [base, ...named].find((s) => !taken.has(s));
+    if (free) return free;
+    let n = 2;
+    while (taken.has(`${base}-${n}`)) n += 1;
+    return `${base}-${n}`;
+};
 
 // Stores new photos (data URLs) and keeps existing ones. Returns the final ordered keys and the newly uploaded ones.
 const storePhotos = async (images, productId) => {
@@ -158,10 +171,15 @@ const saveProduct = async (adminId, body, productId) => {
     if (Object.keys(errors).length) throw fail(400, 'Please fix the highlighted fields.', { errors });
 
     const values = productValues(body);
-    const taken = await catalogueDA.checkProductTaken({ productId: id, slug: values.Slug, isbn: values.Isbn, sku: values.Sku });
-    if (taken.SlugTaken) throw fail(409, 'Another product already has this title/link. Change the web link slightly.', { errors: { Slug: 'Already used' } });
+    const current = id ? await catalogueDA.getProductById(id) : null;
+    if (id && !current) throw fail(404, 'That product was not found.');
+    const taken = await catalogueDA.checkProductTaken(id, values);
+    if (taken.SameProduct) throw fail(409, 'This product is already in your list: the title, author, publisher, edition, year, class, board and language are all the same. Change the one that is different, or edit the product you already have.', { errors: { Title: 'Already in your list' } });
     if (taken.IsbnTaken) throw fail(409, 'Another product already has this ISBN.', { errors: { Isbn: 'Already used' } });
     if (taken.SkuTaken) throw fail(409, 'Another product already has this SKU.', { errors: { Sku: 'Already used' } });
+
+    // Links customers already shared must keep working, so an existing product keeps its web link.
+    values.Slug = current ? current.Slug : await freeSlug(values);
 
     // Upload new photos first (outside the transaction); remove them again if saving fails.
     const { keys, uploaded } = await storePhotos(body.Images, id || newId);

@@ -8,7 +8,6 @@ module.exports = {
                 Code,
                 Name,
                 Charge,
-                FreeAbove,
                 EtaDays,
                 IsActive
             FROM dbo.ShippingZones
@@ -45,7 +44,6 @@ module.exports = {
         return `
             UPDATE dbo.ShippingZones
             SET Charge = @Charge,
-                FreeAbove = @FreeAbove,
                 EtaDays = @EtaDays,
                 IsActive = @IsActive
             WHERE Code = @Code

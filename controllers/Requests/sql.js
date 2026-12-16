@@ -49,6 +49,8 @@ module.exports = {
                 i.Publisher,
                 i.ClassLevel,
                 i.Qty,
+                i.Mrp,
+                i.DiscountPercent,
                 i.QuotedUnitPrice,
                 i.GstPercent,
                 i.HsnCode,
@@ -139,6 +141,8 @@ module.exports = {
         return `
             UPDATE dbo.ProductRequestItems
             SET IsAvailable = @IsAvailable,
+                Mrp = @Mrp,
+                DiscountPercent = @DiscountPercent,
                 QuotedUnitPrice = @Price,
                 GstPercent = @GstPercent,
                 HsnCode = @HsnCode
