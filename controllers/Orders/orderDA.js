@@ -54,6 +54,14 @@ exports.insertOrderPayment = async (tx, orderId, p) => {
     return await run(tx)(sql.INSERT_ORDER_PAYMENT(), { OrderId: orderId, Method: p.method, Amount: p.amount, Reference: p.reference, ReceivedOn: p.receivedOn, AdminId: p.adminId, Note: p.note });
 };
 
+exports.insertOrderRefund = async (tx, orderId, p) => {
+    return await run(tx)(sql.INSERT_ORDER_REFUND(), { OrderId: orderId, Method: p.method, Amount: p.amount, Reference: p.reference, AdminId: p.adminId });
+};
+
+exports.markOrderRefunded = async (tx, orderId) => {
+    return await run(tx)(sql.MARK_ORDER_REFUNDED(), { Id: orderId });
+};
+
 exports.cancelOrderInvoices = async (tx, orderId) => {
     return await run(tx)(sql.CANCEL_ORDER_INVOICES(), { Id: orderId });
 };

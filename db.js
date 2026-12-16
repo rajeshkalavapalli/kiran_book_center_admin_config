@@ -19,6 +19,12 @@ const dbConfig = {
 };
 
 const RETRY_MS = 5000;
+// A sleeping Azure SQL database (serverless, auto-pause) refuses the first connections for up to a minute while it
+// wakes up. Those errors are waited out here instead of failing the customer's request.
+const WAKE_MS = 70000;
+const TRANSIENT = /\b(40613|40197|40501|49918|49919|49920|4060|4221)\b|not currently available|ETIMEOUT|ESOCKET|ECONNRESET|ECONNCLOSED|ECONNREFUSED/i;
+const isTransient = (error) => TRANSIENT.test([error?.code, error?.number, error?.originalError?.number, error?.originalError?.info?.number, error?.message, error?.originalError?.message].filter(Boolean).join(' '));
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // One shared pool. If connecting fails, the next request starts a fresh attempt
 // instead of every request failing until the server is restarted.
@@ -28,7 +34,18 @@ const connect = () => {
     if (!current) {
         const pool = new sql.ConnectionPool(dbConfig);
         pool.on('error', (error) => console.error('Database pool error:', error.message));
-        current = pool.connect().catch((error) => {
+        current = (async () => {
+            const started = Date.now();
+            for (let attempt = 1; ; attempt += 1) {
+                try {
+                    return await pool.connect();
+                } catch (error) {
+                    if (!isTransient(error) || Date.now() - started > WAKE_MS) throw error;
+                    if (attempt === 1) console.log(`Database is waking up (${error.message}). Waiting...`);
+                    await pause(Math.min(2000 * attempt, 8000));
+                }
+            }
+        })().catch((error) => {
             current = null;
             throw error;
         });
@@ -47,6 +64,9 @@ const warmUp = () =>
 module.exports = {
     sql,
     warmUp,
+    isTransient,
+    pause,
+    WAKE_MS,
     get poolPromise() {
         return connect();
     },

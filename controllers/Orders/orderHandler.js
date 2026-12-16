@@ -51,6 +51,19 @@ exports.cancelOrder = async (req, res) => {
     }
 };
 
+exports.recordOrderRefund = async (req, res) => {
+    try {
+        const adminId = req.admin.adminId;
+        const { orderId } = req.params;
+        const { reference } = req.body || {};
+        const result = await orderService.recordOrderRefund(adminId, orderId, reference);
+        return res.status(200).json(result);
+    } catch (err) {
+        if (!err.status) console.log('error while recording the refund', err);
+        return res.status(err.status || 500).json({ message: err.status ? err.message : 'Failed to record the refund.' });
+    }
+};
+
 exports.recordOrderPayment = async (req, res) => {
     try {
         const adminId = req.admin.adminId;

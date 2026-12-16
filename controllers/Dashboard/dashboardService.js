@@ -49,7 +49,8 @@ exports.getDashboard = async () => {
             todayOrders: kpis.TodayOrders,
             toConfirm: kpis.ToConfirm,
             paymentsPending: kpis.PaymentsPending,
-            paymentClaims: kpis.PaymentClaims,
+            paymentClaims: kpis.PaymentClaims + kpis.OrderPaymentClaims,
+            orderPaymentClaims: kpis.OrderPaymentClaims,
             newRequests: kpis.NewRequests,
             salesThisMonth: money(kpis.SalesThisMonth),
             salesLastMonthToDate: money(kpis.SalesLastMonthToDate),
@@ -67,6 +68,8 @@ exports.getDashboard = async () => {
 // What a customer's latest change means, for the admin's pop-up ("rajesh accepted the quote").
 const customerAction = (a) => {
     const note = String(a.note || '');
+    if (a.status === 'PAYMENT') return 'paid online';
+    if (a.status === 'PAYMENT_SENT') return "says they've paid";
     if (a.kind === 'order') return a.status === 'PLACED' ? 'placed a new order' : a.status === 'CANCELLED' ? 'cancelled the order' : 'updated the order';
     if (a.status === 'SUBMITTED') return 'sent a new request';
     if (a.status === 'CANCELLED') return 'cancelled the request';

@@ -20,7 +20,7 @@ exports.upsertSetting = async (tx, key, value) => {
 };
 
 exports.updateShippingZone = async (tx, z) => {
-    return await run(tx)(sql.UPDATE_SHIPPING_ZONE(), { Code: z.code, Charge: z.charge, FreeAbove: z.freeAbove, EtaDays: z.etaDays, IsActive: z.isActive });
+    return await run(tx)(sql.UPDATE_SHIPPING_ZONE(), { Code: z.code, Charge: z.charge, EtaDays: z.etaDays, IsActive: z.isActive });
 };
 
 exports.getLocalZone = async (tx) => {

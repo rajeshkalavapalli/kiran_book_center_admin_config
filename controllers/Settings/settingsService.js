@@ -12,7 +12,7 @@ const EDITABLE = [
     'shop.phone', 'shop.phone2', 'shop.phone3', 'shop.whatsapp', 'shop.email', 'shop.hours', 'shop.mapUrl', 'shop.mapEmbed',
     'gst.gstin', 'gst.invoicePrefix',
     'payment.upiId', 'payment.upiName', 'payment.bankName', 'payment.bankAccount', 'payment.bankIfsc', 'payment.bankHolder',
-    'payment.codEnabled', 'payment.upiLaterEnabled', 'order.pickupEnabled', 'order.maxQtyPerItem',
+    'payment.codEnabled', 'payment.upiLaterEnabled', 'payment.razorpayEnabled', 'order.pickupEnabled', 'order.maxQtyPerItem',
 ];
 
 /* ---------------- helpers ---------------- */
@@ -69,12 +69,11 @@ exports.saveSettings = async (adminId, settingsData) => {
     }
 };
 
-// Saves the delivery zones (charge, free-above, delivery time) and the list of local pincodes.
+// Saves the delivery zones (charge, delivery time) and the list of local pincodes.
 exports.saveShipping = async (adminId, zones = [], pincodes = []) => {
     try {
         zones.forEach((z) => {
             if (!(Number(z.Charge) >= 0)) throw fail(400, `${z.Name}: charge must be 0 or more.`);
-            if (z.FreeAbove !== '' && z.FreeAbove != null && !(Number(z.FreeAbove) > 0)) throw fail(400, `${z.Name}: "free above" must be more than 0, or empty.`);
         });
         const pins = [...new Set(pincodes.map((p) => String(p).trim()))];
         const bad = pins.find((p) => !/^[1-9]\d{5}$/.test(p));
@@ -85,7 +84,6 @@ exports.saveShipping = async (adminId, zones = [], pincodes = []) => {
                 await settingsDA.updateShippingZone(tx, {
                     code: z.Code,
                     charge: money(z.Charge),
-                    freeAbove: z.FreeAbove === '' || z.FreeAbove == null ? null : money(z.FreeAbove),
                     etaDays: z.EtaDays ? String(z.EtaDays).slice(0, 20) : null,
                     isActive: z.IsActive !== false,
                 });

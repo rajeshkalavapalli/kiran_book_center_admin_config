@@ -151,7 +151,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
         await customQuery(`INSERT INTO dbo.RequestStatusHistory (RequestId, Status, ChangedByType) VALUES (@R, 'SUBMITTED', 'CUSTOMER')`, { R: ids.requestId });
         r = await api('POST', `/requests/${ids.requestId}/review`);
         check('Start review', r.status === 200 && r.body.Status === 'UNDER_REVIEW');
-        const lines = [{ LineNumber: 1, QuotedUnitPrice: 95, GstPercent: 0, HsnCode: '4901', IsAvailable: true }, { LineNumber: 2, QuotedUnitPrice: 50, GstPercent: 12, HsnCode: '4820', IsAvailable: true }];
+        const lines = [{ LineNumber: 1, Mrp: 100, DiscountPercent: 5, GstPercent: 0, HsnCode: '4901', IsAvailable: true }, { LineNumber: 2, Mrp: 50, GstPercent: 12, HsnCode: '4820', IsAvailable: true }];
         r = await api('PUT', `/requests/${ids.requestId}/quote`, { lines, shipping: 0, validUntil: '2020-01-01' });
         check('Quote with a past date is refused', r.status === 400);
         const valid = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);

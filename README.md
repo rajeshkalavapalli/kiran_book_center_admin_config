@@ -1,5 +1,26 @@
 # kiran book center admin config
 
+# V0.1.20
+- Waits for a sleeping database to wake up (Azure SQL auto-pause) for up to about a minute instead of failing the first request
+- Reads are tried again after a dropped connection; writes are never sent twice
+
+# V0.1.19
+- The same title from another author, publisher, edition, year, class, board or language is accepted; only an exact repeat is refused
+- The web link is made by itself and stays the same when a product is edited
+- Products save FreeShipping; quote lines save the MRP and discount, and the price is worked out from them
+- Needs database script 12_shipping_and_quote_discount.sql
+
+# V0.1.18
+- Settings: online payment (Razorpay) can be switched on and off
+- An online order that is not paid yet can't be confirmed or packed, and stays out of Needs attention
+- New: POST /admin/orders/:orderId/refund records a refund; a cancelled order the customer had paid for shows under Needs attention until then
+- A quote paid online gets its GST invoice at the shop's first step on it
+- Live pop-up says when a customer paid online
+
+# V0.1.17
+- Orders return PaymentSentOn and PaymentSentRef when the customer says they've paid by UPI
+- Dashboard: these orders show under Needs attention with the reference, count in "customers say paid", and bring up the live pop-up
+
 # V0.1.16
 - Security update of an indirect package (cross-spawn)
 - Removed a crash file (bash.exe.stackdump) that was committed by mistake

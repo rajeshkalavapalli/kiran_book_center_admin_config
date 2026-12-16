@@ -29,6 +29,7 @@ const PRODUCT_COLUMNS = `
                 p.StockQty,
                 p.LowStockAt,
                 p.WeightGrams,
+                p.FreeShipping,
                 p.IsFeatured,
                 p.IsActive,
                 p.CreatedOn,
@@ -276,11 +277,34 @@ module.exports = {
         `;
     },
 
-    // Whether another product already uses this slug, ISBN or SKU.
+    // Web links already used that start like this one ("mental-health", "mental-health-vgs"...).
+    GET_SIMILAR_SLUGS: () => {
+        return `
+            SELECT
+                Slug
+            FROM dbo.Products
+            WHERE Slug = @Base
+               OR Slug LIKE @Base + '-%'
+        `;
+    },
+
+    // Whether the same product is already in the list (everything that tells two editions apart is equal), or its ISBN or SKU is used.
     CHECK_PRODUCT_TAKEN: () => {
         return `
             SELECT
-                (SELECT COUNT(*) FROM dbo.Products WHERE Slug = @Slug AND (@Id IS NULL OR ProductId <> @Id)) AS SlugTaken,
+                (SELECT COUNT(*)
+                 FROM dbo.Products
+                 WHERE Title = @Title
+                   AND ProductType = @ProductType
+                   AND ISNULL(Author, '') = ISNULL(@Author, '')
+                   AND ISNULL(Publisher, '') = ISNULL(@Publisher, '')
+                   AND ISNULL(Edition, '') = ISNULL(@Edition, '')
+                   AND ISNULL(PublishYear, 0) = ISNULL(@PublishYear, 0)
+                   AND ISNULL(ClassLevel, '') = ISNULL(@ClassLevel, '')
+                   AND ISNULL(Board, '') = ISNULL(@Board, '')
+                   AND ISNULL(Language, '') = ISNULL(@Language, '')
+                   AND CategoryId IS NOT NULL
+                   AND (@Id IS NULL OR ProductId <> @Id)) AS SameProduct,
                 (SELECT COUNT(*) FROM dbo.Products WHERE @Isbn IS NOT NULL AND Isbn = @Isbn AND CategoryId IS NOT NULL AND (@Id IS NULL OR ProductId <> @Id)) AS IsbnTaken,
                 (SELECT COUNT(*) FROM dbo.Products WHERE @Sku IS NOT NULL AND Sku = @Sku AND CategoryId IS NOT NULL AND (@Id IS NULL OR ProductId <> @Id)) AS SkuTaken
         `;
@@ -325,6 +349,7 @@ module.exports = {
                 StockQty,
                 LowStockAt,
                 WeightGrams,
+                FreeShipping,
                 IsFeatured,
                 IsActive
             ) VALUES (
@@ -353,6 +378,7 @@ module.exports = {
                 0,
                 @LowStockAt,
                 @WeightGrams,
+                @FreeShipping,
                 @IsFeatured,
                 @IsActive
             )
@@ -385,6 +411,7 @@ module.exports = {
                 HsnCode = @HsnCode,
                 LowStockAt = @LowStockAt,
                 WeightGrams = @WeightGrams,
+                FreeShipping = @FreeShipping,
                 IsFeatured = @IsFeatured,
                 IsActive = @IsActive,
                 UpdatedOn = SYSUTCDATETIME()
